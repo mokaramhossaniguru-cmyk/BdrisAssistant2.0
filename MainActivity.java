@@ -3,9 +3,12 @@ package com.bdris.assistant;
 import android.annotation.SuppressLint;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.OpenableColumns;
+import android.util.Base64;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
@@ -30,6 +33,10 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -39,6 +46,7 @@ public class MainActivity extends AppCompatActivity {
 
     private static final String DEFAULT_URL = "https://bdris.gov.bd/br/correction";
     private static final String PREFS_NAME = "bdris_ext_prefs";
+    private static final int MAX_DOC_BYTES = 5 * 1024 * 1024;
 
     private WebView webView;
     private WebView panel;
@@ -68,6 +76,36 @@ public class MainActivity extends AppCompatActivity {
                 }
                 filePathCallback.onReceiveValue(results);
                 filePathCallback = null;
+            });
+
+    private final ActivityResultLauncher<Intent> docPickerLauncher =
+            registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+                if (result.getResultCode() != RESULT_OK || result.getData() == null) return;
+                Uri uri = result.getData().getData();
+                if (uri == null) return;
+                try {
+                    getContentResolver().takePersistableUriPermission(
+                            uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                } catch (Exception ignored) {
+                }
+                String name = getFileName(uri);
+                String mime = getContentResolver().getType(uri);
+                if (mime == null || mime.isEmpty()) mime = "application/octet-stream";
+                long size = copyUriToSavedDoc(uri);
+                if (size > 0) {
+                    prefs.edit()
+                            .putString("doc_uri", uri.toString())
+                            .putString("doc_name", name)
+                            .putString("doc_mime", mime)
+                            .putLong("doc_size", size)
+                            .apply();
+                    if (panel != null) {
+                        panel.evaluateJavascript("window.__onDocChanged&&window.__onDocChanged()", null);
+                    }
+                    Toast.makeText(this, "ডকুমেন্ট সংরক্ষিত হয়েছে: " + name, Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(this, "ডকুমেন্ট পড়া যায়নি", Toast.LENGTH_SHORT).show();
+                }
             });
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -148,6 +186,21 @@ public class MainActivity extends AppCompatActivity {
                 if (MainActivity.this.filePathCallback != null) {
                     MainActivity.this.filePathCallback.onReceiveValue(null);
                 }
+                if (prefs.getBoolean("doc_auto_pick", false)) {
+                    String savedUriStr = prefs.getString("doc_uri", "");
+                    if (!savedUriStr.isEmpty()) {
+                        Uri savedUri = Uri.parse(savedUriStr);
+                        if (canReadUri(savedUri)) {
+                            filePathCallback.onReceiveValue(new Uri[]{savedUri});
+                            Toast.makeText(
+                                    MainActivity.this,
+                                    "সংরক্ষিত ডকুমেন্ট যুক্ত হয়েছে: " + prefs.getString("doc_name", ""),
+                                    Toast.LENGTH_SHORT
+                            ).show();
+                            return true;
+                        }
+                    }
+                }
                 MainActivity.this.filePathCallback = filePathCallback;
                 Intent intent = fileChooserParams.createIntent();
                 try {
@@ -195,6 +248,69 @@ public class MainActivity extends AppCompatActivity {
 
         etUrl.setText(DEFAULT_URL);
         webView.loadUrl(DEFAULT_URL);
+    }
+
+    private String getFileName(Uri uri) {
+        String name = "document";
+        try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0 && c.getString(idx) != null) {
+                    name = c.getString(idx);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return name;
+    }
+
+    private long copyUriToSavedDoc(Uri uri) {
+        File out = new File(getFilesDir(), "saved_doc");
+        long total = 0;
+        try (InputStream is = getContentResolver().openInputStream(uri);
+             FileOutputStream fos = new FileOutputStream(out)) {
+            if (is == null) return -1;
+            byte[] buf = new byte[8192];
+            int len;
+            while ((len = is.read(buf)) != -1) {
+                fos.write(buf, 0, len);
+                total += len;
+            }
+            return total;
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    private boolean canReadUri(Uri uri) {
+        try (InputStream is = getContentResolver().openInputStream(uri)) {
+            return is != null;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private String buildDocAssignJs() {
+        File f = new File(getFilesDir(), "saved_doc");
+        if (!f.exists() || f.length() <= 0 || f.length() > MAX_DOC_BYTES) {
+            return "window.__bdrisDoc=null;";
+        }
+        try (FileInputStream fis = new FileInputStream(f);
+             ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int len;
+            while ((len = fis.read(buf)) != -1) {
+                bos.write(buf, 0, len);
+            }
+            String b64 = Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP);
+            String name = prefs.getString("doc_name", "document");
+            String mime = prefs.getString("doc_mime", "application/octet-stream");
+            return "window.__bdrisDoc={name:" + JSONObject.quote(name)
+                    + ",type:" + JSONObject.quote(mime)
+                    + ",b64:" + JSONObject.quote(b64) + "};";
+        } catch (Exception e) {
+            return "window.__bdrisDoc=null;";
+        }
     }
 
     private void loadEnteredUrl() {
@@ -271,6 +387,50 @@ public class MainActivity extends AppCompatActivity {
         }
 
         @JavascriptInterface
+        public void pickDoc() {
+            runOnUiThread(() -> {
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                try {
+                    docPickerLauncher.launch(intent);
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "ডকুমেন্ট পিকার খোলা যাচ্ছে না", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void clearDoc() {
+            prefs.edit()
+                    .remove("doc_uri")
+                    .remove("doc_name")
+                    .remove("doc_mime")
+                    .remove("doc_size")
+                    .apply();
+            File f = new File(getFilesDir(), "saved_doc");
+            if (f.exists()) f.delete();
+        }
+
+        @JavascriptInterface
+        public String getDocInfo() {
+            JSONObject obj = new JSONObject();
+            try {
+                obj.put("name", prefs.getString("doc_name", ""));
+                obj.put("size", prefs.getLong("doc_size", 0));
+                obj.put("autoPick", prefs.getBoolean("doc_auto_pick", false));
+            } catch (JSONException ignored) {
+            }
+            return obj.toString();
+        }
+
+        @JavascriptInterface
+        public void setDocAutoPick(boolean enabled) {
+            prefs.edit().putBoolean("doc_auto_pick", enabled).apply();
+        }
+
+        @JavascriptInterface
         public void close() {
             runOnUiThread(() -> {
                 if (panel != null) {
@@ -287,16 +447,21 @@ public class MainActivity extends AppCompatActivity {
                     return;
                 }
                 final String msg;
+                final boolean wantDoc;
                 try {
-                    msg = new JSONObject(message).toString();
+                    JSONObject req = new JSONObject(message);
+                    msg = req.toString();
+                    wantDoc = req.optBoolean("autoDoc", false)
+                            || "attachDoc".equals(req.optString("action"));
                 } catch (JSONException e) {
                     reply("null");
                     return;
                 }
                 busy = true;
                 injectExtensionBridge();
+                String docJs = wantDoc ? buildDocAssignJs() : "window.__bdrisDoc=null;";
                 webView.evaluateJavascript(
-                        "window.__r=null;"
+                        docJs + "window.__r=null;"
                                 + "(function(){if(typeof window.__l==='function'){"
                                 + "window.__l(" + msg + ",null,function(r){window.__r=(r===undefined?null:r);});"
                                 + "return 'ok';"
