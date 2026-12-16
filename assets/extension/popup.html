@@ -1,0 +1,208 @@
+<!doctype html><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:light dark}body{margin:0;padding:12px;font:13px 'Noto Sans Bengali',system-ui}
+h1{font-size:16px;margin:0 0 8px;color:#00845f}fieldset{border:1px solid #8886;border-radius:8px;margin:0 0 8px}
+label{display:block;margin:5px 0}input,select{box-sizing:border-box;width:100%;padding:6px;font:inherit}
+button{width:100%;margin-top:6px;padding:8px;border:0;border-radius:6px;background:#00684a;color:#fff;font:inherit;cursor:pointer}
+#msg{margin-top:8px;white-space:pre-line}
+</style>
+<h1>BDRIS সহায়ক</h1>
+<button onclick="App.close()">ফরমে ফিরে যান</button><button id="doc" hidden></button>
+<fieldset><legend>ব্যক্তির তথ্য</legend><div id="person"></div></fieldset>
+<fieldset><legend>গ্রাম</legend><label>সংরক্ষিত গ্রাম<select id="sel"></select></label><div id="addr"></div><button id="save">গ্রাম সংরক্ষণ করুন</button></fieldset>
+<button id="fill">এই ফরম পূরণ করুন</button>
+<fieldset><legend>ঘর চিনিয়ে দিন (ভুল হলে)</legend><select id="key"></select><button id="teach">এরপর পেজের ঘরে ক্লিক করব</button></fieldset>
+<div id="msg" role="status"></div>
+<script>
+(function () {
+  var hasApp = typeof window.App !== "undefined" && window.App !== null;
+  function readStore() {
+    if (hasApp && typeof App.load === "function") {
+      try { return JSON.parse(App.load() || "{}"); } catch (e) { return {}; }
+    }
+    return {};
+  }
+  function writeStore(obj) {
+    if (hasApp && typeof App.save === "function") App.save(JSON.stringify(obj || {}));
+  }
+  var queue = [], waiting = false;
+  function next() {
+    if (waiting || !queue.length) return;
+    waiting = true;
+    var item = queue.shift();
+    window.__done = function (res) {
+      waiting = false;
+      try { item.resolve(res); } finally { next(); }
+    };
+    if (hasApp && typeof App.send === "function") App.send(JSON.stringify(item.msg));
+    else window.__done(null);
+  }
+  function sendMsg(msg, cb) {
+    var p = new Promise(function (resolve) { queue.push({ msg: msg, resolve: resolve }); next(); });
+    if (typeof cb === "function") p.then(cb);
+    return p;
+  }
+  window.chrome = {
+    tabs: {
+      query: function (_q, cb) {
+        var u = hasApp && typeof App.url === "function" ? App.url() : location.href;
+        var res = [{ id: 1, url: u, active: true }];
+        if (typeof cb === "function") cb(res);
+        return Promise.resolve(res);
+      },
+      sendMessage: function (_t, msg, cb) { return sendMsg(msg, cb); }
+    },
+    runtime: { sendMessage: function (msg, cb) { return sendMsg(msg, cb); }, lastError: null },
+    storage: {
+      local: {
+        get: function (keys, cb) {
+          var all = readStore(), out = {};
+          if (keys == null) out = all;
+          else if (typeof keys === "string") { if (keys in all) out[keys] = all[keys]; }
+          else if (Array.isArray(keys)) keys.forEach(function (k) { if (k in all) out[k] = all[k]; });
+          else if (typeof keys === "object") Object.keys(keys).forEach(function (k) { out[k] = k in all ? all[k] : keys[k]; });
+          if (typeof cb === "function") cb(out);
+          return Promise.resolve(out);
+        },
+        set: function (items, cb) {
+          var all = readStore();
+          if (items && typeof items === "object") {
+            Object.keys(items).forEach(function (k) { all[k] = items[k]; });
+            writeStore(all);
+          }
+          if (typeof cb === "function") cb();
+          return Promise.resolve();
+        }
+      }
+    }
+  };
+})();
+</script>
+<script>
+(function () {
+  var V = {"অ":"o","আ":"a","ই":"i","ঈ":"i","উ":"u","ঊ":"u","ঋ":"ri","এ":"e","ঐ":"oi","ও":"o","ঔ":"ou"};
+  var K = {"া":"a","ি":"i","ী":"i","ু":"u","ূ":"u","ৃ":"ri","ে":"e","ৈ":"oi","ো":"o","ৌ":"ou"};
+  var C = {"ক":"k","খ":"kh","গ":"g","ঘ":"gh","ঙ":"ng","চ":"ch","ছ":"chh","জ":"j","ঝ":"jh","ঞ":"n","ট":"t","ঠ":"th","ড":"d","ঢ":"dh","ণ":"n","ত":"t","থ":"th","দ":"d","ধ":"dh","ন":"n","প":"p","ফ":"ph","ব":"b","ভ":"bh","ম":"m","য":"j","র":"r","ল":"l","শ":"sh","ষ":"sh","স":"s","হ":"h","ড়":"r","ঢ়":"rh","য়":"y","ৎ":"t","ং":"ng","ঃ":"h","ঁ":""};
+  var D = {"০":"0","১":"1","২":"2","৩":"3","৪":"4","৫":"5","৬":"6","৭":"7","৮":"8","৯":"9"};
+  window.bnToEn = function (input) {
+    if (!input) return "";
+    var s = String(input), out = "";
+    for (var i = 0; i < s.length; i++) {
+      var ch = s[i], next = s[i + 1] || "";
+      if (D[ch] !== undefined) out += D[ch];
+      else if (V[ch] !== undefined) out += V[ch];
+      else if (K[ch] !== undefined) out += K[ch];
+      else if (ch === "্") continue;
+      else if (C[ch] !== undefined) {
+        out += C[ch];
+        if (next && next !== "্" && K[next] === undefined && C[next] !== undefined && "ংৎঃঁ".indexOf(ch) === -1) out += "a";
+      } else out += ch;
+    }
+    return out.replace(/\s+/g, " ").trim().replace(/\b[a-z]/g, function (c) { return c.toUpperCase(); });
+  };
+})();
+</script>
+<script>
+(function () {
+  var PERSON_FIELDS = [
+    { key: "personNameBn", label: "নাম (বাংলা)", pair: "personNameEn" },
+    { key: "personNameEn", label: "Name (English)" },
+    { key: "fatherNameBn", label: "পিতার নাম (বাংলা)", pair: "fatherNameEn" },
+    { key: "fatherNameEn", label: "Father's Name (English)" },
+    { key: "motherNameBn", label: "মাতার নাম (বাংলা)", pair: "motherNameEn" },
+    { key: "motherNameEn", label: "Mother's Name (English)" },
+    { key: "dob", label: "জন্ম তারিখ (YYYY-MM-DD বা DD/MM/YYYY)" }
+  ];
+  var ADDR_FIELDS = [
+    { key: "villageBn", label: "গ্রাম/বাড়ি (বাংলা)", pair: "villageEn" },
+    { key: "villageEn", label: "Village/House (English)" },
+    { key: "postBn", label: "ডাকঘর (বাংলা)", pair: "postEn" },
+    { key: "postEn", label: "Post Office (English)" }
+  ];
+  var ALL_FIELDS = PERSON_FIELDS.concat(ADDR_FIELDS);
+  var elPerson = document.getElementById("person"), elAddr = document.getElementById("addr");
+  var elSel = document.getElementById("sel"), elKey = document.getElementById("key"), elMsg = document.getElementById("msg");
+  function setMsg(t) { elMsg.textContent = t || ""; }
+  function buildInputs(container, fields, draft) {
+    container.innerHTML = "";
+    fields.forEach(function (f) {
+      var lbl = document.createElement("label"); lbl.textContent = f.label;
+      var inp = document.createElement("input"); inp.id = "f_" + f.key; inp.value = (draft && draft[f.key]) || "";
+      inp.addEventListener("input", function () {
+        if (f.pair && window.bnToEn) {
+          var pairEl = document.getElementById("f_" + f.pair);
+          if (pairEl && (!pairEl.value || pairEl.dataset.auto === "1")) {
+            pairEl.value = window.bnToEn(inp.value); pairEl.dataset.auto = "1";
+          }
+        } else { inp.dataset.auto = "0"; }
+        chrome.storage.local.set({ draft: readAllInputs() });
+      });
+      lbl.appendChild(inp); container.appendChild(lbl);
+    });
+  }
+  function readAllInputs() {
+    var d = {};
+    ALL_FIELDS.forEach(function (f) { var e = document.getElementById("f_" + f.key); d[f.key] = e ? e.value.trim() : ""; });
+    return d;
+  }
+  function refreshVillages(villages, sel) {
+    elSel.innerHTML = '<option value="">-- নতুন / বাছাই করুন --</option>';
+    Object.keys(villages || {}).forEach(function (n) {
+      var o = document.createElement("option"); o.value = n; o.textContent = n;
+      if (n === sel) o.selected = true;
+      elSel.appendChild(o);
+    });
+  }
+  ALL_FIELDS.forEach(function (f) {
+    var o = document.createElement("option"); o.value = f.key; o.textContent = f.label; elKey.appendChild(o);
+  });
+  chrome.storage.local.get(["draft", "villages"], function (res) {
+    buildInputs(elPerson, PERSON_FIELDS, res.draft || {});
+    buildInputs(elAddr, ADDR_FIELDS, res.draft || {});
+    refreshVillages(res.villages || {});
+  });
+  elSel.addEventListener("change", function () {
+    var n = elSel.value; if (!n) return;
+    chrome.storage.local.get(["villages"], function (res) {
+      var v = (res.villages || {})[n]; if (!v) return;
+      ADDR_FIELDS.forEach(function (f) { var e = document.getElementById("f_" + f.key); if (e) { e.value = v[f.key] || ""; e.dataset.auto = "0"; } });
+      chrome.storage.local.set({ draft: readAllInputs() });
+      setMsg("গ্রাম লোড হয়েছে: " + n);
+    });
+  });
+  document.getElementById("save").addEventListener("click", function () {
+    var d = readAllInputs(), n = d.villageBn || d.villageEn;
+    if (!n) { setMsg("আগে গ্রামের নাম লিখুন।"); return; }
+    var entry = {}; ADDR_FIELDS.forEach(function (f) { entry[f.key] = d[f.key]; });
+    chrome.storage.local.get(["villages"], function (res) {
+      var villages = res.villages || {}; villages[n] = entry;
+      chrome.storage.local.set({ villages: villages }, function () { refreshVillages(villages, n); setMsg("গ্রাম সংরক্ষিত হয়েছে: " + n); });
+    });
+  });
+  document.getElementById("fill").addEventListener("click", function () {
+    chrome.storage.local.get(["fieldMap"], function (res) {
+      setMsg("ফরম পূরণ করা হচ্ছে...");
+      chrome.tabs.sendMessage(1, { action: "fill", data: readAllInputs(), map: res.fieldMap || {} }, function (r) {
+        setMsg(!r || !r.ok ? "bdris.gov.bd পেজ লোড থাকা অবস্থায় আবার চেষ্টা করুন।" : "মোট " + (r.filled || 0) + "টি ঘর পূরণ হয়েছে।");
+      });
+    });
+  });
+  document.getElementById("teach").addEventListener("click", function () {
+    chrome.tabs.sendMessage(1, { action: "teach", key: elKey.value }, function (r) {
+      if (r && r.ok) { setMsg("এখন পেজের নির্দিষ্ট ঘরে ট্যাপ করুন, তারপর আবার Ext চাপুন।"); if (window.App) App.close(); }
+      else setMsg("আগে BDRIS ফরম পেজটি লোড করুন।");
+    });
+  });
+  window.__onShow = function () {
+    chrome.tabs.sendMessage(1, { action: "getTaught" }, function (r) {
+      if (r && r.taught && r.taught.key && r.taught.selector) {
+        chrome.storage.local.get(["fieldMap"], function (res) {
+          var map = res.fieldMap || {}; map[r.taught.key] = r.taught.selector;
+          chrome.storage.local.set({ fieldMap: map }, function () { setMsg("নতুন ঘর সংরক্ষিত হয়েছে: " + r.taught.key); });
+        });
+      }
+    });
+  };
+})();
+</script>
