@@ -40,6 +40,43 @@
     return true;
   }
 
+  function attachSavedDoc(map) {
+    var doc = window.__bdrisDoc;
+    window.__bdrisDoc = null;
+    if (!doc || !doc.b64) return false;
+
+    var fileInput = null;
+    if (map && map.docFile) {
+      try { fileInput = document.querySelector(map.docFile); } catch (e) {}
+    }
+    if (!fileInput) {
+      var all = document.querySelectorAll('input[type="file"]');
+      for (var i = 0; i < all.length; i++) {
+        if (!all[i].disabled && isVisible(all[i])) {
+          fileInput = all[i];
+          break;
+        }
+      }
+      if (!fileInput && all.length) fileInput = all[0];
+    }
+    if (!fileInput) return false;
+
+    try {
+      var bin = atob(doc.b64);
+      var arr = new Uint8Array(bin.length);
+      for (var j = 0; j < bin.length; j++) arr[j] = bin.charCodeAt(j);
+      var file = new File([arr], doc.name || "document", { type: doc.type || "application/octet-stream" });
+      var dt = new DataTransfer();
+      dt.items.add(file);
+      fileInput.files = dt.files;
+      fileInput.dispatchEvent(new Event("input", { bubbles: true }));
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
   function getLabelText(el) {
     var parts = [];
     if (el.id) {
@@ -55,7 +92,7 @@
   }
 
   function findByKeywords(keywords) {
-    var inputs = document.querySelectorAll("input:not([type=hidden]):not([type=submit]):not([type=button]), textarea, select");
+    var inputs = document.querySelectorAll("input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=file]), textarea, select");
     for (var i = 0; i < inputs.length; i++) {
       var el = inputs[i];
       if (!isVisible(el)) continue;
@@ -133,7 +170,14 @@
         var el = findElement(k, map);
         if (el && setVal(el, data[k])) filled++;
       });
-      sendResponse({ ok: true, filled: filled });
+      var docAttached = attachSavedDoc(map);
+      sendResponse({ ok: true, filled: filled, docAttached: docAttached });
+      return;
+    }
+
+    if (msg.action === "attachDoc") {
+      var ok = attachSavedDoc(msg.map || {});
+      sendResponse({ ok: ok });
       return;
     }
 
@@ -142,6 +186,10 @@
       var targetKey = msg.key;
       teachHandler = function (ev) {
         var el = ev.target && ev.target.closest("input, textarea, select");
+        if (!el) {
+          var lbl = ev.target && ev.target.closest("label");
+          if (lbl) el = lbl.control || lbl.querySelector("input, textarea, select");
+        }
         if (!el) return;
         ev.preventDefault();
         ev.stopPropagation();
