@@ -4,11 +4,24 @@
 :root{color-scheme:light dark}body{margin:0;padding:12px;font:13px 'Noto Sans Bengali',system-ui}
 h1{font-size:16px;margin:0 0 8px;color:#00845f}fieldset{border:1px solid #8886;border-radius:8px;margin:0 0 8px}
 label{display:block;margin:5px 0}input,select{box-sizing:border-box;width:100%;padding:6px;font:inherit}
+input[type=checkbox]{width:auto;margin-right:6px;vertical-align:middle}
 button{width:100%;margin-top:6px;padding:8px;border:0;border-radius:6px;background:#00684a;color:#fff;font:inherit;cursor:pointer}
+.row{display:flex;gap:6px}.row button{flex:1}.sec{background:#555}
+#docInfo{font-size:12px;opacity:.85;margin-top:4px;word-break:break-word}
 #msg{margin-top:8px;white-space:pre-line}
 </style>
 <h1>BDRIS সহায়ক</h1>
-<button onclick="App.close()">ফরমে ফিরে যান</button><button id="doc" hidden></button>
+<button onclick="App.close()">ফরমে ফিরে যান</button>
+<fieldset>
+  <legend>ডকুমেন্ট (অটো সংযুক্ত)</legend>
+  <div id="docInfo">কোনো ডকুমেন্ট বাছাই করা হয়নি</div>
+  <div class="row">
+    <button id="doc">ডকুমেন্ট বাছাই করুন</button>
+    <button id="docClear" class="sec">মুছুন</button>
+  </div>
+  <label><input type="checkbox" id="docAuto">ফাইল পিকারেও অটো যুক্ত করুন</label>
+  <button id="attachNow">এখনই ডকুমেন্ট সংযুক্ত করুন</button>
+</fieldset>
 <fieldset><legend>ব্যক্তির তথ্য</legend><div id="person"></div></fieldset>
 <fieldset><legend>গ্রাম</legend><label>সংরক্ষিত গ্রাম<select id="sel"></select></label><div id="addr"></div><button id="save">গ্রাম সংরক্ষণ করুন</button></fieldset>
 <button id="fill">এই ফরম পূরণ করুন</button>
@@ -121,9 +134,60 @@ button{width:100%;margin-top:6px;padding:8px;border:0;border-radius:6px;backgrou
     { key: "postEn", label: "Post Office (English)" }
   ];
   var ALL_FIELDS = PERSON_FIELDS.concat(ADDR_FIELDS);
+  var TEACH_FIELDS = ALL_FIELDS.concat([{ key: "docFile", label: "ডকুমেন্ট ফাইল ঘর (File Input)" }]);
+
   var elPerson = document.getElementById("person"), elAddr = document.getElementById("addr");
   var elSel = document.getElementById("sel"), elKey = document.getElementById("key"), elMsg = document.getElementById("msg");
+  var elDocInfo = document.getElementById("docInfo"), elDocAuto = document.getElementById("docAuto");
+
   function setMsg(t) { elMsg.textContent = t || ""; }
+
+  function refreshDocInfo() {
+    if (!window.App || typeof App.getDocInfo !== "function") return;
+    try {
+      var info = JSON.parse(App.getDocInfo() || "{}");
+      if (info.name) {
+        var kb = Math.max(1, Math.round((info.size || 0) / 1024));
+        elDocInfo.textContent = "সংরক্ষিত: " + info.name + " (" + kb + " KB)";
+      } else {
+        elDocInfo.textContent = "কোনো ডকুমেন্ট বাছাই করা হয়নি";
+      }
+      elDocAuto.checked = !!info.autoPick;
+    } catch (e) {}
+  }
+
+  window.__onDocChanged = function () {
+    refreshDocInfo();
+    setMsg("ডকুমেন্ট সংরক্ষিত হয়েছে।");
+  };
+
+  document.getElementById("doc").addEventListener("click", function () {
+    if (window.App && typeof App.pickDoc === "function") App.pickDoc();
+  });
+
+  document.getElementById("docClear").addEventListener("click", function () {
+    if (window.App && typeof App.clearDoc === "function") App.clearDoc();
+    refreshDocInfo();
+    setMsg("ডকুমেন্ট মুছে ফেলা হয়েছে।");
+  });
+
+  elDocAuto.addEventListener("change", function () {
+    if (window.App && typeof App.setDocAutoPick === "function") {
+      App.setDocAutoPick(!!elDocAuto.checked);
+    }
+  });
+
+  document.getElementById("attachNow").addEventListener("click", function () {
+    chrome.storage.local.get(["fieldMap"], function (res) {
+      setMsg("ডকুমেন্ট সংযুক্ত করা হচ্ছে...");
+      chrome.tabs.sendMessage(1, { action: "attachDoc", map: res.fieldMap || {} }, function (r) {
+        setMsg(r && r.ok
+          ? "ডকুমেন্ট ফরমে সংযুক্ত হয়েছে।"
+          : "ফাইল ঘর পাওয়া যায়নি। ফরমে Upload ঘর না থাকলে 'ফাইল পিকারেও অটো যুক্ত করুন' অন করে পেজের Upload বাটনে চাপ দিন।");
+      });
+    });
+  });
+
   function buildInputs(container, fields, draft) {
     container.innerHTML = "";
     fields.forEach(function (f) {
@@ -154,7 +218,7 @@ button{width:100%;margin-top:6px;padding:8px;border:0;border-radius:6px;backgrou
       elSel.appendChild(o);
     });
   }
-  ALL_FIELDS.forEach(function (f) {
+  TEACH_FIELDS.forEach(function (f) {
     var o = document.createElement("option"); o.value = f.key; o.textContent = f.label; elKey.appendChild(o);
   });
   chrome.storage.local.get(["draft", "villages"], function (res) {
@@ -162,6 +226,8 @@ button{width:100%;margin-top:6px;padding:8px;border:0;border-radius:6px;backgrou
     buildInputs(elAddr, ADDR_FIELDS, res.draft || {});
     refreshVillages(res.villages || {});
   });
+  refreshDocInfo();
+
   elSel.addEventListener("change", function () {
     var n = elSel.value; if (!n) return;
     chrome.storage.local.get(["villages"], function (res) {
@@ -183,8 +249,9 @@ button{width:100%;margin-top:6px;padding:8px;border:0;border-radius:6px;backgrou
   document.getElementById("fill").addEventListener("click", function () {
     chrome.storage.local.get(["fieldMap"], function (res) {
       setMsg("ফরম পূরণ করা হচ্ছে...");
-      chrome.tabs.sendMessage(1, { action: "fill", data: readAllInputs(), map: res.fieldMap || {} }, function (r) {
-        setMsg(!r || !r.ok ? "bdris.gov.bd পেজ লোড থাকা অবস্থায় আবার চেষ্টা করুন।" : "মোট " + (r.filled || 0) + "টি ঘর পূরণ হয়েছে।");
+      chrome.tabs.sendMessage(1, { action: "fill", data: readAllInputs(), map: res.fieldMap || {}, autoDoc: true }, function (r) {
+        if (!r || !r.ok) setMsg("bdris.gov.bd পেজ লোড থাকা অবস্থায় আবার চেষ্টা করুন।");
+        else setMsg("মোট " + (r.filled || 0) + "টি ঘর পূরণ হয়েছে" + (r.docAttached ? " এবং ডকুমেন্ট যুক্ত হয়েছে।" : "।"));
       });
     });
   });
@@ -195,6 +262,7 @@ button{width:100%;margin-top:6px;padding:8px;border:0;border-radius:6px;backgrou
     });
   });
   window.__onShow = function () {
+    refreshDocInfo();
     chrome.tabs.sendMessage(1, { action: "getTaught" }, function (r) {
       if (r && r.taught && r.taught.key && r.taught.selector) {
         chrome.storage.local.get(["fieldMap"], function (res) {
